@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Baking Catastrophe (?)</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+
+      body {
+        font-family: "Segoe UI", Arial, sans-serif;
+        overflow-x: hidden; /* to prevent horizontal scroll caused by fixed viewport */
+        background: linear-gradient(
+          #ffecd2 0%,
+          #fcb69f 100%
+        ); /* simple gradient background */
+      }
+
+      /* I use a very tall invisible block to create native page scroll. The "phone" UI is fixed; as the user scrolls, we map scroll progress -> story step*/
+      /* I wasn't entirely sure how to go about the scrolling effect I had in mind, so I iterated with ChatGPT + Claude to get the scrolling implementation down */
+      .progress-spacer {
+        height: 10000px;
+        pointer-events: none;
+      }
+
+      /* this sits on top of the scrolling page and never moves */
+      .viewport {
+        position: fixed;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        pointer-events: none;
+      }
+
+      /* the "phone" UI */
+      .phone {
+        width: 30vw;
+        height: 90vh;
+        background: #fff;
+        border-radius: 30px;
+        overflow: hidden;
+        box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        display: flex;
+        flex-direction: column;
+        pointer-events: auto;
+      }
+
+      /* the contact bar at top of phone UI */
+      .header {
+        background: #f0f0f0;
+        padding: 20px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border-bottom: 1px solid #ddd;
+      }
+
+      .contact-name {
+        font-weight: 600;
+        font-size: 18px;
+      }
+
+      /* we don't scroll this container, it grows internally and autoscrolls to the bottom after rendering a step */
+      .chat-container {
+        flex: 1;
+        padding: 20px;
+        overflow: hidden; /* keeps the illusion of a message app with internal reveals */
+        position: relative;
+      }
+
+      .message {
+        margin-bottom: 12px;
+        display: flex;
+        opacity: 0; /* start hidden */
+        transform: translateY(20px); /* for slide-up effect */
+        transition: opacity 0.4s ease, transform 0.4s ease;
+      }
+
+      .message.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .message.them {
+        justify-content: flex-start; /* left align */
+      }
+
+      .message.me {
+        justify-content: flex-end; /* right align */
+      }
+
+      .bubble {
+        max-width: 75%;
+        padding: 12px 16px;
+        border-radius: 18px;
+        font-size: 15px;
+        line-height: 1.4;
+      }
+
+      /* incoming vs outgoing message bubble styles */
+      .message.them .bubble {
+        background: #e9e9eb;
+        color: #000;
+        border-bottom-left-radius: 4px;
+      }
+
+      .message.me .bubble {
+        background: #007aff;
+        color: #fff;
+        border-bottom-right-radius: 4px;
+      }
+
+      /* the small animated three-dot bubble shown only on a "typing" step */
+      .typing-indicator {
+        display: flex;
+        gap: 4px;
+        padding: 12px 16px;
+        background: #e9e9eb;
+        border-radius: 18px;
+        width: fit-content;
+        opacity: 0;
+        transform: translateY(20px);
+        transition: opacity 0.4s ease, transform 0.4s ease;
+      }
+
+      .typing-indicator.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .dot {
+        width: 8px;
+        height: 8px;
+        background: #999;
+        border-radius: 50%;
+        animation: typing 1.4s infinite; /* infinite bouncing animation */
+      }
+
+      /* for pacing each dot's animation, nth child came in handy */
+      .dot:nth-child(2) {
+        animation-delay: 0.2s;
+      }
+
+      .dot:nth-child(3) {
+        animation-delay: 0.4s;
+      }
+
+      @keyframes typing {
+        0%,
+        60%,
+        100% {
+          transform: translateY(0);
+        }
+        30% {
+          transform: translateY(-10px);
+        }
+      }
+
+      /* the choice buttons for the story flow */
+      .choice-buttons {
+        display: flex;
+        gap: 10px;
+        margin-top: 8px;
+        opacity: 0;
+        transform: translateY(20px);
+        transition: opacity 0.4s ease, transform 0.4s ease;
+      }
+
+      .choice-buttons.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .choice-btn {
+        flex: 1;
+        padding: 12px 20px;
+        border: none;
+        border-radius: 12px;
+        font-size: 15px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: transform 0.2s ease;
+      }
+
+      .choice-btn:hover {
+        transform: scale(1.05);
+      }
+
+      .choice-btn.follow {
+        background: #34c759;
+        color: #fff;
+      }
+
+      .choice-btn.chaos {
+        background: #ff3b30;
+        color: #fff;
+      }
+
+      /* the section at the bottom after the chat ends */
+      .end-card {
+        text-align: center;
+        padding: 20px;
+        opacity: 0;
+        transform: translateY(20px);
+        transition: opacity 0.4s ease, transform 0.4s ease;
+      }
+
+      .end-card.visible {
+        opacity: 1;
+        transform: translateY(0);
+      }
+
+      .end-card h2 {
+        font-size: 20px;
+        margin-bottom: 10px;
+        color: #666;
+      }
+
+      .end-card p {
+        font-size: 14px;
+        color: #999;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- creates the scrollable page height that drives progression -->
+    <div class="progress-spacer"></div>
+
+    <!-- fixed overlay that shows the phone UI centered on screen -->
+    <div class="viewport">
+      <div class="phone">
+        <div class="header">
+          <div>👩‍🍳</div>
+          <div class="contact-name">Bestie</div>
+        </div>
+        <div class="chat-container" id="chat">
+          <!-- Chat messages will be injected here -->
+        </div>
+      </div>
+    </div>
+
+    <script>
+      /* General idea:
+         Each item is a step. We support three special step types:
+         - "typing": shows animated dots (only at current step)
+         - "choice": renders two buttons that set the branch
+         - "end": renders the end-card
+
+         Branching:
+         - Steps can have branch: "follow" | "chaos"
+         - Before choosing, we show only up to the "choice" step
+         - After choosing, we filter steps to the chosen branch (plus the choice itself)
+      */
+      //  the flow of the story
+      const story = [
+        { type: "me", text: "heyy, can you pls send your cookie recipe" },
+        { type: "typing" },
+        {
+          type: "them",
+          text: "umm I lowkey don't trust you with baking anymore",
+        },
+        { type: "typing" },
+        {
+          type: "them",
+          text: "But okay. I'll send it. Step by step, so you don't mess up",
+        },
+        { type: "typing" },
+        {
+          type: "them",
+          text: "1. Mix 1 cup butter + 3/4 cup sugar until fluffy",
+        },
+        { type: "typing" },
+        { type: "them", text: "2. Add 1 egg + 1 tsp vanilla then mix well" },
+        { type: "typing" },
+        {
+          type: "them",
+          text: "3. In another bowl: 2 cups flour, 1 tsp baking soda, 1/2 tsp salt",
+        },
+        { type: "typing" },
+        {
+          type: "them",
+          text: "4. Fold dry into wet, then add chocolate chips",
+        },
+        { type: "typing" },
+        { type: "them", text: "5. Scoop onto tray. Bake 350°F for 10-12 min" },
+        { type: "typing" },
+        {
+          type: "them",
+          text: 'Promise you\'ll follow it? No "creative liberties" this time?',
+        },
+        { type: "choice" },
+
+        // FOLLOW BRANCH
+        {
+          type: "me",
+          text: "Don't worry, I've learned my lesson and will follow exactly",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        {
+          type: "them",
+          text: "great! looking forward to how it'll turn out 🫣",
+          branch: "follow",
+        },
+        {
+          type: "me",
+          text: "Butter and sugar = fluffy cloud, done",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        { type: "them", text: "Perfect!!!", branch: "follow" },
+        {
+          type: "me",
+          text: "Egg and vanilla in. Smells so good already.",
+          branch: "follow",
+        },
+        {
+          type: "me",
+          text: "Dry ingredients folded. Dough looks textbook.",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        { type: "them", text: "You're killing it!", branch: "follow" },
+        {
+          type: "me",
+          text: "In the oven. Watching through the window like a proud parent.",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        { type: "them", text: "Haha yesss", branch: "follow" },
+        {
+          type: "me",
+          text: "Edges are golden. Pulling them out now.",
+          branch: "follow",
+        },
+        {
+          type: "me",
+          text: "THEY TURNED OUT PERFECT I CAN'T BELIEVE IT",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        {
+          type: "them",
+          text: "YOOO I'M SO PROUD OF YOU!!!",
+          branch: "follow",
+        },
+        { type: "typing", branch: "follow" },
+        { type: "them", text: "enjoyyyyy ❤️❤️", branch: "follow" },
+        { type: "me", text: "All thanks to you, chef! 💛", branch: "follow" },
+
+        // CHAOS BRANCH
+        { type: "me", text: "Trust me.. I've got ideas 😏", branch: "chaos" },
+        { type: "typing", branch: "chaos" },
+        { type: "them", text: "Oh no", branch: "chaos" },
+        {
+          type: "me",
+          text: "Doubling the baking soda for extra fluff!",
+          branch: "chaos",
+        },
+        { type: "typing", branch: "chaos" },
+        {
+          type: "them",
+          text: "That's not how that works",
+          branch: "chaos",
+        },
+        {
+          type: "me",
+          text: "Also adding sea salt. Fancy cookies need fancy salt",
+          branch: "chaos",
+        },
+        {
+          type: "me",
+          text: "Wait. The dough is... breathing?",
+          branch: "chaos",
+        },
+        { type: "typing", branch: "chaos" },
+        {
+          type: "them",
+          text: "why did I even try to help you",
+          branch: "chaos",
+        },
+        {
+          type: "me",
+          text: "It's in the oven. Should I be concerned about the smoke?",
+          branch: "chaos",
+        },
+        { type: "typing", branch: "chaos" },
+        { type: "them", text: "YES???", branch: "chaos" },
+        {
+          type: "me",
+          text: "They fused into one giant cookie continent.",
+          branch: "chaos",
+        },
+        { type: "typing", branch: "chaos" },
+        { type: "them", text: "huhhh??", branch: "chaos" },
+        { type: "me", text: "I shall name it Crustasia", branch: "chaos" },
+        { type: "typing", branch: "chaos" },
+        {
+          type: "them",
+          text: "remind me to never give you recipes again",
+          branch: "chaos",
+        },
+
+        { type: "end" },
+      ];
+
+      let currentStep = 0; //index of the last visible step within the story
+      let activeBranch = null; // "follow" | "chaos" | null (before choice)
+      let choiceMade = false; // whether the user has made a choice yet
+      let choiceStepIndex = -1; // index of the choice step in the story array
+
+      const chat = document.getElementById("chat");
+      const body = document.body;
+
+      /*   Before a choice is made, we only show steps up to (and including) the choice.
+         After a choice, we keep any unbranched steps (like the choice itself) and
+         all steps that match the selected branch */
+      function getFilteredStory() {
+        if (!activeBranch) {
+          const untilChoice = story.findIndex((s) => s.type === "choice");
+          choiceStepIndex = untilChoice;
+          return story.slice(0, untilChoice + 1);
+        }
+        // keep the "choice" (no branch), and include steps matching the chosen branch
+        return story.filter((s) => !s.branch || s.branch === activeBranch);
+      }
+
+      /*Rebuilds the chat view up to currentStep in the filtered story.
+    We animate only the "current" item; older ones render already visible */
+      function render() {
+        chat.innerHTML = "<div></div>"; //adding a div to insert the messages
+        const filtered = getFilteredStory(); // get the messages to show based on choice
+        const lastIdx = Math.max(0, filtered.length - 1);
+
+        //clamp in case lengths changed
+        currentStep = Math.min(currentStep, lastIdx);
+
+        filtered.forEach((step, i) => {
+          if (i > currentStep) return; // don't render future steps yet
+
+          if (step.type === "typing") {
+            //only show typing bubble for the current step (not for past steps)
+            if (i === currentStep) {
+              const typing = document.createElement("div");
+              typing.className = "typing-indicator";
+              typing.innerHTML =
+                '<div class="dot"></div><div class="dot"></div><div class="dot"></div>';
+              setTimeout(() => typing.classList.add("visible"), 50);
+              chat.appendChild(typing);
+            }
+            //branch selection UI. Hidden once a choice is made
+          } else if (step.type === "choice") {
+            const choiceDiv = document.createElement("div");
+            choiceDiv.className = "choice-buttons";
+            choiceDiv.innerHTML = `
+            <button class="choice-btn follow" onclick="makeChoice('follow')">Follow Recipe</button>
+            <button class="choice-btn chaos" onclick="makeChoice('chaos')">Improvise</button>
+          `;
+            if (i === currentStep && !choiceMade) {
+              setTimeout(() => choiceDiv.classList.add("visible"), 50);
+            } else if (choiceMade) {
+              choiceDiv.style.display = "none";
+            }
+            chat.appendChild(choiceDiv);
+            //showing the end card
+          } else if (step.type === "end") {
+            const end = document.createElement("div");
+            end.className = "end-card";
+            end.innerHTML =
+              "<h2>- chat ended -</h2><p>scroll up to choose the other path</p>";
+            if (i === currentStep)
+              setTimeout(() => end.classList.add("visible"), 50);
+            else end.classList.add("visible");
+            chat.appendChild(end);
+            //regular chat bubble (me/them)
+          } else {
+            const msg = document.createElement("div");
+            msg.className = `message ${step.type}`;
+
+            let content = `<div class="bubble">${step.text}</div>`;
+
+            msg.innerHTML = content;
+
+            if (i === currentStep)
+              setTimeout(() => msg.classList.add("visible"), 50);
+            else msg.classList.add("visible");
+
+            chat.appendChild(msg);
+          }
+        });
+
+        chat.scrollTop = chat.scrollHeight;
+      }
+
+      /*Sets the branch and snaps the *page scroll* to the same logical
+         position (the choice row) in the newly filtered story*/
+      function makeChoice(branch) {
+        activeBranch = branch;
+        choiceMade = true;
+
+        if (branch === "chaos") body.classList.add("chaos-mode");
+        else body.classList.remove("chaos-mode");
+
+        //recompute and find the choice index in the new filtered story
+        const filtered = getFilteredStory();
+        const choiceIndex = filtered.findIndex((s) => s.type === "choice");
+        const lastIdx = Math.max(0, filtered.length - 1);
+
+        //keep the viewer positioned at the choice row's relative position
+        const ratioAtChoice = lastIdx === 0 ? 0 : choiceIndex / lastIdx;
+        const maxScroll =
+          document.documentElement.scrollHeight - window.innerHeight;
+        window.scrollTo(0, ratioAtChoice * maxScroll);
+
+        //render starting from the choice node in the new branch
+        currentStep = choiceIndex;
+        render();
+      }
+      window.makeChoice = makeChoice;
+
+      /*her we translate native page scroll (0..max) into a discrete story index.
+         We also "gate" progress at the choice until a branch is selected*/
+      let lastScroll = 0;
+      window.addEventListener("scroll", () => {
+        const scrollTop = window.pageYOffset || document.documentElement.scrollTop;
+        const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        const progress = Math.min(scrollTop / maxScroll, 1);
+
+        const filtered = getFilteredStory();
+        const lastIdx = Math.max(0, filtered.length - 1);
+
+        //map 0..1 to 0..lastIdx (avoid overshooting when progress==1)
+        const targetStep = Math.min(lastIdx, Math.round(progress * lastIdx));
+
+        //prevent advancing past the choice before deciding
+        const currentChoiceIndex = filtered.findIndex(
+          (s) => s.type === "choice"
+        );
+        if (
+          !choiceMade &&
+          currentChoiceIndex !== -1 &&
+          targetStep > currentChoiceIndex
+        ) {
+          return; //ignore scroll that tries to pass the choice
+        }
+
+        if (targetStep !== currentStep) {
+          //if the user scrolls back above the choice after choosing, reset the branch
+          if (
+            currentChoiceIndex !== -1 &&
+            targetStep < currentChoiceIndex &&
+            choiceMade
+          ) {
+            activeBranch = null;
+            choiceMade = false;
+            body.classList.remove("chaos-mode");
+          }
+          currentStep = targetStep;
+          render();
+        }
+
+        lastScroll = scrollTop;
+      });
+
+      //initial render
+      render();
+    </script>
+  </body>
+</html>
